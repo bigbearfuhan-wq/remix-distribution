@@ -1,0 +1,223 @@
+# @Manifest: [Auto-Update req: true] -> GitHub Actions自动构建发布工作流
+# @IO: IN={代码推送/Release创建} OUT={跨平台二进制文件}
+# @Role: [CI/CD] 自动在三个平台上构建并发布可执行文件
+
+# =============================================================================
+# Remix - Cross-Platform Build and Release Workflow
+# =============================================================================
+# 此工作流在三个平台（macOS、Windows、Linux）上并行构建可执行文件，
+# 并自动上传到GitHub Releases。
+#
+# 触发条件：
+#   1. 创建新的Release（推荐）
+#   2. 手动触发（workflow_dispatch）
+#   3. 推送带有v*标签的提交
+# =============================================================================
+
+name: Build and Release
+
+on:
+  # 当创建新的Release时触发
+  release:
+    types: [created]
+
+  # 当推送带有v*标签时触发
+  push:
+    tags:
+      - 'v*'
+
+  # 手动触发
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (e.g., v1.0.0)'
+        required: false
+        default: 'dev'
+
+env:
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  # ==========================================================================
+  # macOS构建
+  # ==========================================================================
+  build-macos:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        # 同时构建Intel和Apple Silicon版本
+        arch: [x64, arm64]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-build.txt
+
+      - name: Download fonts
+        run: |
+          python -c "
+          from src.fonts.font_manager import FontManager
+          manager = FontManager()
+          manager.download_font_family('Montserrat')
+          "
+
+      - name: Build executable
+        run: |
+          python -m PyInstaller --clean remix.spec
+          mv dist/remix dist/remix-macos-${{ matrix.arch }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: remix-macos-${{ matrix.arch }}
+          path: dist/remix-macos-${{ matrix.arch }}
+
+  # ==========================================================================
+  # Windows构建
+  # ==========================================================================
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-build.txt
+
+      - name: Download fonts
+        run: |
+          python -c "from src.fonts.font_manager import FontManager; manager = FontManager(); manager.download_font_family('Montserrat')"
+
+      - name: Build executable
+        run: |
+          python -m PyInstaller --clean remix.spec
+          Move-Item dist/remix.exe dist/remix-windows-x64.exe
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: remix-windows-x64
+          path: dist/remix-windows-x64.exe
+
+  # ==========================================================================
+  # Linux构建
+  # ==========================================================================
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-build.txt
+
+      - name: Download fonts
+        run: |
+          python -c "
+          from src.fonts.font_manager import FontManager
+          manager = FontManager()
+          manager.download_font_family('Montserrat')
+          "
+
+      - name: Build executable
+        run: |
+          python -m PyInstaller --clean remix.spec
+          mv dist/remix dist/remix-linux-x64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: remix-linux-x64
+          path: dist/remix-linux-x64
+
+  # ==========================================================================
+  # 发布到GitHub Releases
+  # ==========================================================================
+  release:
+    needs: [build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Display structure of downloaded files
+        run: ls -R artifacts
+
+      - name: Create release archive
+        run: |
+          cd artifacts
+          # 为每个平台创建压缩包
+          for dir in */; do
+            name="${dir%/}"
+            if [[ "$name" == *"windows"* ]]; then
+              zip -j "${name}.zip" "$dir"*
+            else
+              tar -czvf "${name}.tar.gz" -C "$dir" .
+            fi
+          done
+          ls -la
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            artifacts/*.zip
+            artifacts/*.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ==========================================================================
+  # 手动触发时的构建产物摘要
+  # ==========================================================================
+  summary:
+    needs: [build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Generate summary
+        run: |
+          echo "## Build Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Platform | File | Size |" >> $GITHUB_STEP_SUMMARY
+          echo "|----------|------|------|" >> $GITHUB_STEP_SUMMARY
+          for file in artifacts/*/*; do
+            size=$(du -h "$file" | cut -f1)
+            name=$(basename "$file")
+            platform=$(dirname "$file" | xargs basename)
+            echo "| $platform | $name | $size |" >> $GITHUB_STEP_SUMMARY
+          done

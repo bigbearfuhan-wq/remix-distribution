@@ -1,0 +1,77 @@
+name: Build Executables
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller opencv-python numpy Pillow tqdm pyinstaller-hooks-contrib
+
+      - name: Build
+        run: python -m PyInstaller --clean --noconfirm remix.spec
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: remix-windows-x64
+          path: dist/remix.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller opencv-python numpy Pillow tqdm pyinstaller-hooks-contrib
+
+      - name: Build
+        run: python -m PyInstaller --clean --noconfirm remix.spec
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: remix-macos
+          path: dist/remix
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller opencv-python-headless numpy Pillow tqdm pyinstaller-hooks-contrib
+
+      - name: Build
+        run: python -m PyInstaller --clean --noconfirm remix.spec
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: remix-linux-x64
+          path: dist/remix

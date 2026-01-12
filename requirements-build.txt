@@ -1,0 +1,28 @@
+# @Manifest: [Auto-Update req: true] -> 构建依赖声明
+# @IO: IN={} OUT={}
+# @Role: [Deps] 定义构建过程所需的Python包
+
+# =============================================================================
+# Remix - Build Dependencies
+# =============================================================================
+# 此文件定义构建可执行文件所需的依赖。
+# 运行时依赖请参见 requirements.txt
+#
+# 安装方法:
+#   pip install -r requirements-build.txt
+# =============================================================================
+
+# 运行时依赖（构建时也需要）
+# 注意：这些依赖也在 ../remix/requirements.txt 中声明
+numpy>=1.21.0
+opencv-python>=4.5.0
+Pillow>=9.0.0
+tqdm>=4.60.0
+
+# PyInstaller - Python应用打包工具
+# 用于将Python程序打包为独立的可执行文件
+pyinstaller>=5.13.0
+
+# pyinstaller-hooks-contrib - PyInstaller钩子集合
+# 提供对numpy、opencv等库的更好支持
+pyinstaller-hooks-contrib>=2024.0

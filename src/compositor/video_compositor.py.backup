@@ -1,0 +1,355 @@
+# @Manifest: [Auto-Update req: true] -> 视频合成器
+# @IO: IN={原始视频, WordToken列表, 动画曲线, 渲染器} OUT={合成视频, VideoCompositor类}
+# @Role: [Compositor] 逐帧读取视频，叠加字幕图层，Alpha混合后输出
+
+import cv2
+import numpy as np
+from PIL import Image
+from typing import List, Tuple, Optional
+from tqdm import tqdm
+
+from ..parser import WordToken, parse_srt, tokenize_words, get_active_words
+from ..physics import AnimationCurve
+from ..renderer import TextRenderer, FrameBuffer
+
+
+class VideoCompositor:
+    """
+    视频合成器
+
+    功能：
+        1. 读取原始视频流
+        2. 逐帧渲染字幕图层
+        3. Alpha混合字幕到视频
+        4. 输出合成视频
+    """
+
+    def __init__(
+        self,
+        input_video_path: str,
+        output_video_path: str,
+        word_tokens: List[WordToken],
+        animation_curve: AnimationCurve,
+        renderer: TextRenderer,
+        base_y_position: int = 1500,
+        word_spacing: int = 20
+    ):
+        """
+        初始化视频合成器
+
+        Args:
+            input_video_path: 输入视频路径
+            output_video_path: 输出视频路径
+            word_tokens: 单词时间戳列表
+            animation_curve: 动画曲线生成器
+            renderer: 文字渲染器
+            base_y_position: 字幕基准Y坐标
+            word_spacing: 单词间距
+        """
+        self.input_video_path = input_video_path
+        self.output_video_path = output_video_path
+        self.word_tokens = word_tokens
+        self.animation_curve = animation_curve
+        self.renderer = renderer
+        self.base_y_position = base_y_position
+        self.word_spacing = word_spacing
+
+        # 视频属性
+        self.video_cap: Optional[cv2.VideoCapture] = None
+        self.video_writer: Optional[cv2.VideoWriter] = None
+        self.fps: float = 0
+        self.width: int = 0
+        self.height: int = 0
+        self.total_frames: int = 0
+
+    def open_video(self):
+        """打开输入视频并获取元数据"""
+        self.video_cap = cv2.VideoCapture(self.input_video_path)
+
+        if not self.video_cap.isOpened():
+            raise ValueError(f"Failed to open video: {self.input_video_path}")
+
+        self.fps = self.video_cap.get(cv2.CAP_PROP_FPS)
+        self.width = int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        self.height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        self.total_frames = int(self.video_cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        print(f"Video Info: {self.width}x{self.height} @ {self.fps:.2f} fps, {self.total_frames} frames")
+
+    def create_video_writer(self):
+        """创建输出视频写入器"""
+        # 使用 mp4v 编码器（兼容性好）
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+
+        self.video_writer = cv2.VideoWriter(
+            self.output_video_path,
+            fourcc,
+            self.fps,
+            (self.width, self.height)
+        )
+
+        if not self.video_writer.isOpened():
+            raise ValueError(f"Failed to create video writer: {self.output_video_path}")
+
+    def get_current_time(self, frame_index: int) -> float:
+        """
+        计算当前帧的时间戳
+
+        Args:
+            frame_index: 帧索引（从0开始）
+
+        Returns:
+            float: 时间戳（秒）
+        """
+        return frame_index / self.fps
+
+    def render_subtitle_layer(self, current_time: float) -> Image.Image:
+        """
+        渲染当前时间的字幕图层
+
+        Args:
+            current_time: 当前时间（秒）
+
+        Returns:
+            Image.Image: RGBA字幕图层
+
+        Algorithm:
+            1. 查询当前时间活跃的单词
+            2. 为每个单词计算缩放值
+            3. 水平排列所有单词
+            4. 返回合成的字幕图层
+        """
+        # 获取活跃单词
+        active_words = get_active_words(self.word_tokens, current_time)
+
+        if not active_words:
+            # 没有活跃单词，返回透明图层
+            return Image.new('RGBA', (self.width, self.height), (0, 0, 0, 0))
+
+        # 计算每个单词的缩放值
+        words_with_scale = []
+        for word_token in active_words:
+            scale = self.animation_curve.get_scale_at_time(
+                word_id=word_token.origin_index,
+                start_time=word_token.start_time,
+                end_time=word_token.end_time,
+                current_time=current_time,
+                fps=int(self.fps)
+            )
+            words_with_scale.append((word_token.word, scale))
+
+        # 创建帧缓冲
+        buffer = FrameBuffer(canvas_size=(self.width, self.height), renderer=self.renderer)
+
+        # 计算单词总宽度（用于水平居中）
+        total_width = 0
+        word_widths = []
+
+        for word, scale in words_with_scale:
+            if scale <= 0.0:
+                word_widths.append(0)
+                continue
+
+            img, (w, h) = self.renderer.render_word_simple(word, scale)
+            word_widths.append(w)
+            total_width += w
+
+        # 加上间距
+        if len(words_with_scale) > 1:
+            total_width += self.word_spacing * (len(words_with_scale) - 1)
+
+        # 计算起始X坐标（居中）
+        start_x = (self.width - total_width) // 2
+        current_x = start_x
+
+        # 渲染每个单词
+        for (word, scale), width in zip(words_with_scale, word_widths):
+            if scale > 0.0 and width > 0:
+                position = (current_x + width // 2, self.base_y_position)
+                buffer.add_word(word, scale, position)
+                current_x += width + self.word_spacing
+
+        return buffer.get_frame()
+
+    def alpha_blend(self, video_frame: np.ndarray, subtitle_layer: Image.Image) -> np.ndarray:
+        """
+        Alpha混合视频帧和字幕图层
+
+        Args:
+            video_frame: 视频帧 (BGR, uint8)
+            subtitle_layer: 字幕图层 (RGBA, PIL Image)
+
+        Returns:
+            np.ndarray: 合成后的帧 (BGR, uint8)
+
+        Algorithm:
+            result = video_frame * (1 - alpha) + subtitle_rgb * alpha
+        """
+        # 将字幕图层转换为NumPy数组
+        subtitle_array = np.array(subtitle_layer)  # (H, W, 4) RGBA
+
+        # 提取RGB和Alpha通道
+        subtitle_rgb = subtitle_array[:, :, :3]  # (H, W, 3)
+        subtitle_alpha = subtitle_array[:, :, 3] / 255.0  # (H, W) 归一化到 [0, 1]
+
+        # 扩展Alpha到3通道
+        alpha_mask = np.stack([subtitle_alpha] * 3, axis=2)  # (H, W, 3)
+
+        # 将BGR转换为RGB
+        video_frame_rgb = cv2.cvtColor(video_frame, cv2.COLOR_BGR2RGB)
+
+        # Alpha混合
+        blended = video_frame_rgb * (1 - alpha_mask) + subtitle_rgb * alpha_mask
+
+        # 转换回BGR并确保uint8类型
+        blended_bgr = cv2.cvtColor(blended.astype(np.uint8), cv2.COLOR_RGB2BGR)
+
+        return blended_bgr
+
+    def composite(self, show_progress: bool = True):
+        """
+        执行视频合成
+
+        Args:
+            show_progress: 是否显示进度条
+        """
+        self.open_video()
+        self.create_video_writer()
+
+        # 创建进度条
+        pbar = tqdm(total=self.total_frames, desc="Compositing", disable=not show_progress)
+
+        frame_index = 0
+
+        while True:
+            # 读取视频帧
+            ret, frame = self.video_cap.read()
+
+            if not ret:
+                break
+
+            # 计算当前时间
+            current_time = self.get_current_time(frame_index)
+
+            # 渲染字幕图层
+            subtitle_layer = self.render_subtitle_layer(current_time)
+
+            # Alpha混合
+            composited_frame = self.alpha_blend(frame, subtitle_layer)
+
+            # 写入输出视频
+            self.video_writer.write(composited_frame)
+
+            frame_index += 1
+            pbar.update(1)
+
+        pbar.close()
+
+        # 释放资源
+        self.video_cap.release()
+        self.video_writer.release()
+
+        print(f"\nComposite complete! Output saved to: {self.output_video_path}")
+
+    def __enter__(self):
+        """支持上下文管理器"""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """自动释放资源"""
+        if self.video_cap is not None:
+            self.video_cap.release()
+        if self.video_writer is not None:
+            self.video_writer.release()
+
+
+def composite_video(
+    input_video_path: str,
+    input_srt_path: str,
+    output_video_path: str,
+    stiffness: float = 300.0,
+    damping: float = 20.0,
+    mass: float = 1.0,
+    font_size: int = 60,
+    font_color: Tuple[int, int, int, int] = (255, 255, 255, 255),
+    stroke_width: int = 2,
+    base_y_position: int = 1500,
+    show_progress: bool = True
+):
+    """
+    快捷函数：一站式视频合成
+
+    Args:
+        input_video_path: 输入视频路径
+        input_srt_path: 输入SRT字幕路径
+        output_video_path: 输出视频路径
+        stiffness: 弹簧刚度
+        damping: 阻尼系数
+        mass: 质量
+        font_size: 字体大小
+        font_color: 字体颜色 (RGBA)
+        stroke_width: 描边宽度
+        base_y_position: 字幕Y坐标
+        show_progress: 是否显示进度条
+
+    Example:
+        >>> composite_video(
+        ...     "input.mp4",
+        ...     "subtitle.srt",
+        ...     "output.mp4",
+        ...     stiffness=300,
+        ...     damping=20
+        ... )
+    """
+    print("Step 1/4: Parsing SRT file...")
+    # 解析SRT
+    entries = parse_srt(input_srt_path)
+    word_tokens = tokenize_words(entries)
+    print(f"Parsed {len(entries)} subtitle entries, {len(word_tokens)} words")
+
+    print("Step 2/4: Creating animation curves...")
+    # 创建动画曲线
+    animation_curve = AnimationCurve(stiffness, damping, mass)
+
+    print("Step 3/4: Initializing renderer...")
+    # 创建渲染器
+    # 获取视频尺寸
+    cap = cv2.VideoCapture(input_video_path)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+
+    renderer = TextRenderer(
+        font_size=font_size,
+        font_color=font_color,
+        stroke_width=stroke_width,
+        canvas_size=(width, height)
+    )
+
+    print("Step 4/4: Compositing video...")
+    # 创建合成器并执行
+    compositor = VideoCompositor(
+        input_video_path=input_video_path,
+        output_video_path=output_video_path,
+        word_tokens=word_tokens,
+        animation_curve=animation_curve,
+        renderer=renderer,
+        base_y_position=base_y_position
+    )
+
+    compositor.composite(show_progress=show_progress)
+
+
+if __name__ == "__main__":
+    # 测试代码
+    import sys
+
+    if len(sys.argv) < 4:
+        print("Usage: python video_compositor.py <input_video> <input_srt> <output_video>")
+        sys.exit(1)
+
+    input_video = sys.argv[1]
+    input_srt = sys.argv[2]
+    output_video = sys.argv[3]
+
+    composite_video(input_video, input_srt, output_video)
