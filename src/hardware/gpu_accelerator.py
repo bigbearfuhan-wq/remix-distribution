@@ -81,8 +81,10 @@ class GPUAccelerator:
 ------------------------------------------------------------
   如需启用GPU加速:
     1. 确保安装了NVIDIA显卡驱动
-    2. 运行: pip install cupy-cuda12x
-       (CUDA 11.x用户: pip install cupy-cuda11x)
+    2. 根据CUDA版本安装CuPy (运行 nvidia-smi 查看CUDA版本):
+       - CUDA 13.x: pip install cupy-cuda13x
+       - CUDA 12.x: pip install cupy-cuda12x
+       - CUDA 11.x: pip install cupy-cuda11x
 
   当前模式: CPU (性能约为GPU模式的1/5)
 ============================================================

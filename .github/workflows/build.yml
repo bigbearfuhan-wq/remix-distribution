@@ -178,6 +178,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-build.txt
+          # 安装 CuPy (GitHub runner 使用 CUDA 12.x)
           pip install cupy-cuda12x
         continue-on-error: true
 
