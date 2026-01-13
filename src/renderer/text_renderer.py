@@ -1,6 +1,6 @@
 # @Manifest: [Auto-Update req: true] -> 单词文字渲染器
-# @IO: IN={单词文本, 缩放值, 字体参数, FontManager, FontConfig} OUT={RGBA图像, TextRenderer类}
-# @Role: [Renderer] 使用Pillow渲染单个单词，支持中心锚点缩放变换，集成字体管理
+# @IO: IN={单词文本, 缩放值, 字体参数, FontManager, FontConfig, GPUAccelerator} OUT={RGBA图像, TextRenderer类}
+# @Role: [Renderer] 使用Pillow渲染单个单词，支持中心锚点缩放变换，集成字体管理和GPU加速
 
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
@@ -45,7 +45,9 @@ class TextRenderer:
         font_config: Optional['FontConfig'] = None,
         font_weight: int = 900,
         font_italic: bool = False,
-        font_auto_download: bool = True
+        font_auto_download: bool = True,
+        # GPU加速参数
+        gpu_accelerator: Optional[object] = None
     ):
         """
         初始化文字渲染器
@@ -62,11 +64,13 @@ class TextRenderer:
             font_weight: 字体粗细 (100-900)
             font_italic: 是否为斜体
             font_auto_download: 是否自动下载缺失的字体
+            gpu_accelerator: 可选，GPUAccelerator实例（启用GPU加速缩放）
         """
         self.stroke_width = stroke_width
         self.stroke_color = stroke_color
         self.canvas_size = canvas_size
         self.font_manager = font_manager
+        self.gpu_accelerator = gpu_accelerator
 
         # 如果提供了FontConfig，从中获取参数
         if font_config is not None:
@@ -232,12 +236,13 @@ class TextRenderer:
             stroke_fill=self.stroke_color
         )
 
-        # 应用缩放（使用高质量重采样）
+        # 应用缩放（使用高质量重采样，支持GPU加速）
         if scale != 1.0:
-            temp_canvas = temp_canvas.resize(
-                (scaled_width + 20, scaled_height + 20),
-                Image.Resampling.LANCZOS
-            )
+            new_size = (scaled_width + 20, scaled_height + 20)
+            if self.gpu_accelerator is not None:
+                temp_canvas = self.gpu_accelerator.resize_lanczos(temp_canvas, new_size)
+            else:
+                temp_canvas = temp_canvas.resize(new_size, Image.Resampling.LANCZOS)
 
         # 应用不透明度
         if opacity < 1.0:
@@ -301,12 +306,13 @@ class TextRenderer:
             stroke_fill=self.stroke_color
         )
 
-        # 应用缩放
+        # 应用缩放（支持GPU加速）
         if scale != 1.0:
-            canvas = canvas.resize(
-                (scaled_width, scaled_height),
-                Image.Resampling.LANCZOS
-            )
+            new_size = (scaled_width, scaled_height)
+            if self.gpu_accelerator is not None:
+                canvas = self.gpu_accelerator.resize_lanczos(canvas, new_size)
+            else:
+                canvas = canvas.resize(new_size, Image.Resampling.LANCZOS)
 
         return canvas, (scaled_width, scaled_height)
 

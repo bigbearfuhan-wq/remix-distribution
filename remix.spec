@@ -80,7 +80,13 @@ hiddenimports = [
     'src.hardware.capabilities',
     'src.hardware.detector',
     'src.hardware.encoders',
+    'src.hardware.gpu_accelerator',
     'config',
+    # GPU加速（可选，CuPy相关）
+    'cupy',
+    'cupyx',
+    'cupyx.scipy',
+    'cupyx.scipy.ndimage',
 ]
 
 # 排除不需要的模块（减小体积）

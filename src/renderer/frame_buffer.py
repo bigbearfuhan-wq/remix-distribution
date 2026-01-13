@@ -1,6 +1,6 @@
 # @Manifest: [Auto-Update req: true] -> 帧缓冲管理器
-# @IO: IN={WordToken列表, 缩放值, 位置} OUT={合成帧, FrameBuffer类}
-# @Role: [Buffer] 管理每一帧的RGBA图层，支持多单词Alpha混合
+# @IO: IN={WordToken列表, 缩放值, 位置, GPUAccelerator} OUT={合成帧, FrameBuffer类}
+# @Role: [Buffer] 管理每一帧的RGBA图层，支持多单词Alpha混合，集成GPU加速
 
 from PIL import Image
 import numpy as np
@@ -21,7 +21,8 @@ class FrameBuffer:
     def __init__(
         self,
         canvas_size: Tuple[int, int] = (1080, 1920),
-        renderer: Optional[TextRenderer] = None
+        renderer: Optional[TextRenderer] = None,
+        gpu_accelerator: Optional[object] = None
     ):
         """
         初始化帧缓冲管理器
@@ -29,9 +30,11 @@ class FrameBuffer:
         Args:
             canvas_size: 画布尺寸 (width, height)
             renderer: 文字渲染器（可选）
+            gpu_accelerator: GPU加速器实例（可选，用于加速Alpha混合）
         """
         self.canvas_size = canvas_size
         self.renderer = renderer or TextRenderer(canvas_size=canvas_size)
+        self.gpu_accelerator = gpu_accelerator
 
         # 当前帧缓冲
         self.buffer: Optional[Image.Image] = None
@@ -55,6 +58,9 @@ class FrameBuffer:
             scale: 缩放比例
             position: 位置 (x, y)
             opacity: 不透明度
+
+        Note:
+            如果GPU加速器可用，使用CuPy进行GPU加速Alpha混合
         """
         if self.buffer is None:
             self.clear()
@@ -62,8 +68,11 @@ class FrameBuffer:
         # 渲染单词
         word_img = self.renderer.render_word(word, scale, position, opacity)
 
-        # Alpha混合到帧缓冲
-        self.buffer = Image.alpha_composite(self.buffer, word_img)
+        # Alpha混合到帧缓冲（支持GPU加速）
+        if self.gpu_accelerator is not None:
+            self.buffer = self.gpu_accelerator.alpha_composite(self.buffer, word_img)
+        else:
+            self.buffer = Image.alpha_composite(self.buffer, word_img)
 
     def get_frame(self) -> Image.Image:
         """

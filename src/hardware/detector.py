@@ -1,6 +1,6 @@
 # @Manifest: [Auto-Update req: true] -> 硬件平台检测器
 # @IO: IN={系统信息, FFmpeg} OUT={HardwareCapabilities, HardwareDetector类}
-# @Role: [Detector] 检测操作系统、GPU、可用编码器等硬件信息
+# @Role: [Detector] 检测操作系统、GPU、可用编码器、GPU渲染加速能力等硬件信息
 
 """
 硬件检测模块
@@ -10,6 +10,7 @@
 - CPU 架构 (Apple Silicon/x86_64)
 - GPU 厂商和型号
 - 可用的硬件视频编码器
+- GPU渲染加速能力 (CuPy/NVDEC)
 """
 
 import platform
@@ -72,10 +73,22 @@ class HardwareDetector:
 
         # 4. 检测 CUDA
         caps.cuda_available = cls._detect_cuda()
-        if verbose and caps.cuda_available:
-            print("[HW] CUDA: Available")
+        if caps.cuda_available:
+            caps.cuda_version = cls._get_cuda_version()
+            caps.gpu_memory_total_mb, caps.gpu_memory_free_mb = cls._get_gpu_memory()
+            caps.gpu_compute_capability = cls._get_compute_capability()
+            if verbose:
+                print(f"[HW] CUDA: {caps.cuda_version}")
+                print(f"[HW] GPU Memory: {caps.gpu_memory_total_mb} MB (Free: {caps.gpu_memory_free_mb} MB)")
 
-        # 5. 检测 FFmpeg 和编码器
+        # 5. 检测 GPU 渲染加速能力 (CuPy/NVDEC)
+        caps.cupy_available = cls._detect_cupy()
+        caps.nvdec_available = cls._detect_nvdec()
+        if verbose:
+            print(f"[HW] CuPy (GPU Rendering): {'Available' if caps.cupy_available else 'Not available'}")
+            print(f"[HW] NVDEC (GPU Decoding): {'Available' if caps.nvdec_available else 'Not available'}")
+
+        # 6. 检测 FFmpeg 和编码器
         caps.ffmpeg_path, caps.ffmpeg_version = cls._detect_ffmpeg()
         if caps.ffmpeg_path:
             caps.available_encoders = cls._detect_available_encoders(
@@ -86,7 +99,7 @@ class HardwareDetector:
             if verbose:
                 print("[HW] Warning: FFmpeg not found, using libx264 only")
 
-        # 6. 选择推荐编码器
+        # 7. 选择推荐编码器
         caps.recommended_encoder = caps.best_h264_encoder
 
         if verbose:
@@ -276,6 +289,120 @@ class HardwareDetector:
             return True
 
         return False
+
+    @staticmethod
+    def _detect_cupy() -> bool:
+        """
+        检测 CuPy 是否可用（用于GPU渲染加速）
+
+        Returns:
+            bool: CuPy可导入且GPU可访问返回True
+        """
+        try:
+            import cupy as cp
+            # 测试GPU是否真正可用
+            _ = cp.array([1, 2, 3])
+            return True
+        except ImportError:
+            return False
+        except Exception:
+            # CuPy已安装但GPU不可用
+            return False
+
+    @staticmethod
+    def _detect_nvdec() -> bool:
+        """
+        检测 FFmpeg NVDEC 解码器是否可用
+
+        Returns:
+            bool: NVDEC可用返回True
+        """
+        try:
+            result = subprocess.run(
+                ['ffmpeg', '-decoders'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            # 检查h264_cuvid解码器（NVDEC的H.264解码器）
+            return 'h264_cuvid' in result.stdout
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            return False
+
+    @staticmethod
+    def _get_cuda_version() -> str:
+        """
+        获取 CUDA 版本
+
+        Returns:
+            str: CUDA版本号 (如 "12.1")，失败返回空字符串
+        """
+        try:
+            result = subprocess.run(
+                ['nvidia-smi'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if result.returncode == 0:
+                # 从nvidia-smi输出中提取CUDA版本
+                match = re.search(r'CUDA Version:\s*(\d+\.\d+)', result.stdout)
+                if match:
+                    return match.group(1)
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            pass
+        return ""
+
+    @staticmethod
+    def _get_gpu_memory() -> Tuple[int, int]:
+        """
+        获取 GPU 显存信息
+
+        Returns:
+            Tuple[int, int]: (总显存MB, 可用显存MB)，失败返回(0, 0)
+        """
+        try:
+            result = subprocess.run(
+                ['nvidia-smi', '--query-gpu=memory.total,memory.free',
+                 '--format=csv,noheader,nounits'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if result.returncode == 0:
+                parts = result.stdout.strip().split(',')
+                if len(parts) >= 2:
+                    total = int(parts[0].strip())
+                    free = int(parts[1].strip())
+                    return total, free
+        except (subprocess.TimeoutExpired, FileNotFoundError, ValueError, Exception):
+            pass
+        return 0, 0
+
+    @staticmethod
+    def _get_compute_capability() -> str:
+        """
+        获取 GPU 计算能力版本
+
+        Returns:
+            str: 计算能力版本 (如 "8.6")，失败返回空字符串
+        """
+        try:
+            # 使用nvidia-smi查询计算能力
+            result = subprocess.run(
+                ['nvidia-smi', '--query-gpu=compute_cap',
+                 '--format=csv,noheader'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if result.returncode == 0:
+                cap = result.stdout.strip()
+                if cap:
+                    return cap
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            pass
+        return ""
 
     @staticmethod
     def _detect_ffmpeg() -> Tuple[str, str]:

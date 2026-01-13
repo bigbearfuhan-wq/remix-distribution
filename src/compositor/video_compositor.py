@@ -1,6 +1,6 @@
 # @Manifest: [Auto-Update req: true] -> 视频合成器
 # @IO: IN={原始视频, WordToken列表, 动画曲线, 渲染器, FontManager, FontConfig, HardwareConfig} OUT={合成视频, VideoCompositor类}
-# @Role: [Compositor] 逐帧读取视频，叠加字幕图层，Alpha混合后输出，集成字体管理和硬件加速
+# @Role: [Compositor] 逐帧读取视频，叠加字幕图层，Alpha混合后输出，集成字体管理、硬件编码和GPU渲染加速
 
 import cv2
 import numpy as np
@@ -23,6 +23,8 @@ try:
         EncoderType,
         build_ffmpeg_encode_command,
         get_encoder_display_info,
+        GPUAccelerator,
+        CUPY_AVAILABLE,
     )
     HARDWARE_MODULE_AVAILABLE = True
 except ImportError:
@@ -30,6 +32,8 @@ except ImportError:
     HardwareDetector = None
     HardwareCapabilities = None
     EncoderType = None
+    GPUAccelerator = None
+    CUPY_AVAILABLE = False
 
 # 导入字体管理模块
 try:
@@ -65,7 +69,9 @@ class VideoCompositor:
         word_spacing: int = 20,
         use_hardware_accel: bool = True,
         preferred_encoder: str = "auto",
-        encoding_quality: str = "high"
+        encoding_quality: str = "high",
+        use_gpu_rendering: bool = True,
+        gpu_accelerator: Optional['GPUAccelerator'] = None
     ):
         """
         初始化视频合成器
@@ -78,9 +84,11 @@ class VideoCompositor:
             renderer: 文字渲染器
             base_y_position: 字幕基准Y坐标
             word_spacing: 单词间距
-            use_hardware_accel: 是否启用硬件加速
+            use_hardware_accel: 是否启用硬件编码加速
             preferred_encoder: 首选编码器 (auto/videotoolbox/nvenc/qsv/amf/libx264)
             encoding_quality: 编码质量 (low/medium/high/ultra)
+            use_gpu_rendering: 是否启用GPU渲染加速 (CuPy)
+            gpu_accelerator: 可选的GPU加速器实例（如果不提供则自动创建）
         """
         self.input_video_path = input_video_path
         self.output_video_path = output_video_path
@@ -90,12 +98,21 @@ class VideoCompositor:
         self.base_y_position = base_y_position
         self.word_spacing = word_spacing
 
-        # 硬件加速设置
+        # 硬件编码设置
         self.use_hardware_accel = use_hardware_accel
         self.preferred_encoder = preferred_encoder
         self.encoding_quality = encoding_quality
         self.selected_encoder: Optional[EncoderType] = None
         self.hardware_caps: Optional[HardwareCapabilities] = None
+
+        # GPU渲染加速设置
+        self.use_gpu_rendering = use_gpu_rendering
+        if gpu_accelerator is not None:
+            self.gpu_accelerator = gpu_accelerator
+        elif use_gpu_rendering and GPUAccelerator is not None:
+            self.gpu_accelerator = GPUAccelerator(show_warning=True)
+        else:
+            self.gpu_accelerator = None
 
         # 视频属性
         self.video_cap: Optional[cv2.VideoCapture] = None
@@ -288,8 +305,12 @@ class VideoCompositor:
             )
             words_with_scale.append((word_token.word, scale))
 
-        # 创建帧缓冲
-        buffer = FrameBuffer(canvas_size=(self.width, self.height), renderer=self.renderer)
+        # 创建帧缓冲（传递GPU加速器）
+        buffer = FrameBuffer(
+            canvas_size=(self.width, self.height),
+            renderer=self.renderer,
+            gpu_accelerator=self.gpu_accelerator
+        )
 
         # 计算单词总宽度（用于水平居中）
         total_width = 0
@@ -334,7 +355,15 @@ class VideoCompositor:
 
         Algorithm:
             result = video_frame * (1 - alpha) + subtitle_rgb * alpha
+
+        Note:
+            如果GPU加速器可用，使用CuPy进行GPU加速混合
         """
+        # 使用GPU加速器（如果可用）
+        if self.gpu_accelerator is not None:
+            return self.gpu_accelerator.blend_frames(video_frame, subtitle_layer)
+
+        # CPU回退实现
         # 将字幕图层转换为NumPy数组
         subtitle_array = np.array(subtitle_layer)  # (H, W, 4) RGBA
 
@@ -435,7 +464,9 @@ def composite_video(
     # 硬件加速参数
     use_hardware_accel: bool = True,
     preferred_encoder: str = "auto",
-    encoding_quality: str = "high"
+    encoding_quality: str = "high",
+    # GPU渲染参数
+    use_gpu_rendering: bool = True
 ):
     """
     快捷函数：一站式视频合成
@@ -456,9 +487,10 @@ def composite_video(
         font_weight: 字体粗细 (100-900)
         font_italic: 是否为斜体
         font_auto_download: 是否自动下载缺失的字体
-        use_hardware_accel: 是否启用硬件加速 (默认 True)
+        use_hardware_accel: 是否启用硬件编码加速 (默认 True)
         preferred_encoder: 首选编码器 (auto/videotoolbox/nvenc/qsv/amf/libx264)
         encoding_quality: 编码质量 (low/medium/high/ultra)
+        use_gpu_rendering: 是否启用GPU渲染加速 (CuPy, 默认 True)
 
     Example:
         >>> composite_video(
@@ -534,7 +566,8 @@ def composite_video(
         base_y_position=base_y_position,
         use_hardware_accel=use_hardware_accel,
         preferred_encoder=preferred_encoder,
-        encoding_quality=encoding_quality
+        encoding_quality=encoding_quality,
+        use_gpu_rendering=use_gpu_rendering
     )
 
     compositor.composite(show_progress=show_progress)

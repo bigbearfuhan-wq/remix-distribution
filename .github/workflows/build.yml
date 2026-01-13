@@ -1,77 +1,192 @@
-name: Build Executables
+# @Manifest: [Auto-Update req: true] -> GitHub Actions构建工作流
+# @IO: IN={源代码, remix.spec} OUT={Windows可执行文件, Release}
+# @Role: [CI/CD] 自动构建Windows exe并发布到GitHub Release
+
+name: Build Windows Executable
 
 on:
+  # 推送到主分支时触发
+  push:
+    branches:
+      - main
+      - master
+    # 推送tag时触发Release
+    tags:
+      - 'v*'
+
+  # 手动触发
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Create a release with the built executable'
+        required: false
+        default: 'false'
+        type: boolean
 
 jobs:
   build-windows:
     runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
 
+    steps:
+      # 检出代码
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 设置Python环境
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.10'
+          cache: 'pip'
 
+      # 安装构建依赖
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller opencv-python numpy Pillow tqdm pyinstaller-hooks-contrib
+          pip install -r requirements-build.txt
 
-      - name: Build
-        run: python -m PyInstaller --clean --noconfirm remix.spec
+      # 验证依赖安装
+      - name: Verify installations
+        run: |
+          python -c "import numpy; print(f'NumPy: {numpy.__version__}')"
+          python -c "import cv2; print(f'OpenCV: {cv2.__version__}')"
+          python -c "import PIL; print(f'Pillow: {PIL.__version__}')"
+          python -c "import PyInstaller; print(f'PyInstaller: {PyInstaller.__version__}')"
 
-      - name: Upload
+      # 运行PyInstaller构建
+      - name: Build executable with PyInstaller
+        run: |
+          pyinstaller remix.spec --clean --noconfirm
+
+      # 验证构建产物
+      - name: Verify build output
+        run: |
+          if (Test-Path "dist/remix.exe") {
+            Write-Host "Build successful! remix.exe created."
+            $fileSize = (Get-Item "dist/remix.exe").Length / 1MB
+            Write-Host "File size: $([math]::Round($fileSize, 2)) MB"
+          } else {
+            Write-Host "Error: remix.exe not found!"
+            exit 1
+          }
+        shell: pwsh
+
+      # 测试可执行文件
+      - name: Test executable
+        run: |
+          ./dist/remix.exe --version
+          ./dist/remix.exe --help
+        shell: pwsh
+        continue-on-error: true
+
+      # 创建压缩包
+      - name: Create release archive
+        run: |
+          Compress-Archive -Path "dist/remix.exe" -DestinationPath "remix-windows-x64.zip"
+        shell: pwsh
+
+      # 上传构建产物（Artifact）
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: remix-windows-x64
-          path: dist/remix.exe
+          path: |
+            dist/remix.exe
+            remix-windows-x64.zip
+          retention-days: 30
 
-  build-macos:
-    runs-on: macos-latest
+      # 获取版本信息（用于Release）
+      - name: Get version info
+        id: version
+        run: |
+          if ("${{ github.ref }}" -match "refs/tags/(.+)") {
+            $version = $matches[1]
+          } else {
+            $version = "dev-${{ github.sha }}".Substring(0, 15)
+          }
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "Version: $version"
+        shell: pwsh
+
+      # 创建GitHub Release（仅在tag推送或手动触发时）
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.create_release == 'true'
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: Remix ${{ steps.version.outputs.version }}
+          body: |
+            ## Remix - Kinetic Typography Subtitle Compositor
+
+            带物理弹性动画的字幕合成工具 Windows 版本
+
+            ### 下载说明
+            - `remix-windows-x64.zip` - Windows x64 可执行文件
+
+            ### 使用方法
+            ```bash
+            # 解压后运行
+            remix.exe --video input.mp4 --srt subtitle.srt --output output.mp4
+
+            # 查看帮助
+            remix.exe --help
+
+            # 查看硬件信息
+            remix.exe --hw-info
+            ```
+
+            ### 系统要求
+            - Windows 10/11 x64
+            - FFmpeg（需添加到系统PATH）
+            - 可选：NVIDIA GPU + CUDA（启用GPU加速）
+          files: |
+            remix-windows-x64.zip
+            dist/remix.exe
+          draft: false
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 可选：构建带GPU加速的版本
+  build-windows-gpu:
+    runs-on: windows-latest
+    if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.create_release == 'true'
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.10'
+          cache: 'pip'
 
-      - name: Install dependencies
+      - name: Install dependencies with CuPy
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller opencv-python numpy Pillow tqdm pyinstaller-hooks-contrib
+          pip install -r requirements-build.txt
+          pip install cupy-cuda12x
+        continue-on-error: true
 
-      - name: Build
-        run: python -m PyInstaller --clean --noconfirm remix.spec
-
-      - name: Upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: remix-macos
-          path: dist/remix
-
-  build-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
+      - name: Build GPU-enabled executable
         run: |
-          python -m pip install --upgrade pip
-          pip install pyinstaller opencv-python-headless numpy Pillow tqdm pyinstaller-hooks-contrib
+          pyinstaller remix.spec --clean --noconfirm
+        continue-on-error: true
 
-      - name: Build
-        run: python -m PyInstaller --clean --noconfirm remix.spec
+      - name: Create GPU release archive
+        run: |
+          if (Test-Path "dist/remix.exe") {
+            Compress-Archive -Path "dist/remix.exe" -DestinationPath "remix-windows-x64-gpu.zip"
+          }
+        shell: pwsh
+        continue-on-error: true
 
-      - name: Upload
+      - name: Upload GPU build artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: remix-linux-x64
-          path: dist/remix
+          name: remix-windows-x64-gpu
+          path: remix-windows-x64-gpu.zip
+          retention-days: 30
+        continue-on-error: true

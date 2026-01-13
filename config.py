@@ -1,6 +1,6 @@
 # @Manifest: [Auto-Update req: true] -> 全局配置管理模块
 # @IO: IN={命令行参数, 默认值} OUT={AnimationConfig, RenderConfig, VideoConfig, FontConfig, HardwareConfig}
-# @Role: [Config] 管理物理参数、渲染参数、视频参数、字体参数和硬件加速的配置类
+# @Role: [Config] 管理物理参数、渲染参数、视频参数、字体参数、硬件编码和GPU渲染加速的配置类
 
 from dataclasses import dataclass
 from typing import Tuple, Optional, Literal
@@ -71,9 +71,11 @@ class HardwareConfig:
     """
     硬件加速配置
 
-    控制视频编码的硬件加速行为。
+    控制视频编码和GPU渲染的硬件加速行为。
     """
-    # 是否启用硬件加速（默认启用）
+    # ==================== 视频编码硬件加速 ====================
+
+    # 是否启用硬件编码加速（默认启用）
     use_hardware_acceleration: bool = True
 
     # 首选编码器
@@ -103,3 +105,18 @@ class HardwareConfig:
     # medium: 平衡
     # slow: 高质量但慢
     encoding_preset: Literal["fast", "medium", "slow"] = "medium"
+
+    # ==================== GPU渲染加速 (CuPy) ====================
+
+    # 是否启用GPU渲染加速（LANCZOS缩放、Alpha混合等）
+    # 需要安装CuPy和NVIDIA CUDA
+    use_gpu_rendering: bool = True
+
+    # 是否启用NVDEC视频解码（需要NVIDIA GPU）
+    use_nvdec: bool = True
+
+    # GPU不可用时是否显示警告
+    show_gpu_warning: bool = True
+
+    # GPU显存限制（MB），0表示不限制
+    gpu_memory_limit_mb: int = 0

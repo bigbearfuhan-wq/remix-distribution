@@ -1,6 +1,6 @@
 # @Manifest: [Auto-Update req: true] -> 硬件能力数据类定义
 # @IO: IN={} OUT={Platform, GPUVendor, EncoderType, HardwareCapabilities}
-# @Role: [DataClass] 定义硬件检测相关的枚举和数据类
+# @Role: [DataClass] 定义硬件检测相关的枚举和数据类，支持GPU渲染加速检测
 
 """
 硬件能力定义模块
@@ -102,6 +102,14 @@ class HardwareCapabilities:
     cuda_available: bool = False       # NVIDIA CUDA
     opencl_available: bool = False     # OpenCL
 
+    # GPU渲染加速能力（新增）
+    cupy_available: bool = False           # CuPy是否可用（GPU数组计算）
+    nvdec_available: bool = False          # NVDEC解码器是否可用
+    gpu_compute_capability: str = ""       # GPU计算能力版本 (如 "8.6" for RTX 30xx)
+    gpu_memory_total_mb: int = 0           # GPU总显存 (MB)
+    gpu_memory_free_mb: int = 0            # GPU可用显存 (MB)
+    cuda_version: str = ""                 # CUDA版本 (如 "12.1")
+
     # FFmpeg 信息
     ffmpeg_version: str = ""
     ffmpeg_path: str = ""
@@ -156,7 +164,19 @@ class HardwareCapabilities:
             "metal_available": self.metal_available,
             "cuda_available": self.cuda_available,
             "ffmpeg_version": self.ffmpeg_version,
+            # GPU渲染加速信息
+            "cupy_available": self.cupy_available,
+            "nvdec_available": self.nvdec_available,
+            "gpu_compute_capability": self.gpu_compute_capability,
+            "gpu_memory_total_mb": self.gpu_memory_total_mb,
+            "gpu_memory_free_mb": self.gpu_memory_free_mb,
+            "cuda_version": self.cuda_version,
         }
+
+    @property
+    def has_gpu_rendering(self) -> bool:
+        """是否支持GPU渲染加速"""
+        return self.cupy_available
 
     def __str__(self) -> str:
         """友好的字符串表示"""
@@ -169,8 +189,19 @@ class HardwareCapabilities:
 
         if self.gpu_name:
             lines.append(f"GPU: {self.gpu_name}")
+            if self.gpu_memory_total_mb > 0:
+                lines.append(f"GPU Memory: {self.gpu_memory_total_mb} MB (Free: {self.gpu_memory_free_mb} MB)")
+            if self.gpu_compute_capability:
+                lines.append(f"Compute Capability: {self.gpu_compute_capability}")
+
+        if self.cuda_version:
+            lines.append(f"CUDA Version: {self.cuda_version}")
 
         lines.append(f"Recommended Encoder: {self.recommended_encoder.display_name}")
         lines.append(f"Hardware Acceleration: {'Yes' if self.has_hardware_acceleration else 'No'}")
+
+        # GPU渲染加速状态
+        lines.append(f"GPU Rendering (CuPy): {'Yes' if self.cupy_available else 'No'}")
+        lines.append(f"NVDEC Decoding: {'Yes' if self.nvdec_available else 'No'}")
 
         return "\n".join(lines)
